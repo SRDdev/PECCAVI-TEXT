@@ -67,7 +67,9 @@ profiles:
       gamma: 0.99
       lambda_wm: 0.6
       nu_quality: 0.4
-      generations: 150
+      generations: 10000
+      batch_size: 10000
+      allow_partial_batch: false
       n_eval_samples: 500
     success_criteria: *success_default
 
@@ -84,7 +86,9 @@ profiles:
       nu_quality: 0.3
       mu_ppl: 0.0
       rho_survival: 0.2
-      generations: 50
+      generations: 10000
+      batch_size: 10000
+      allow_partial_batch: false
       n_eval_samples: 200
 
   peccavi_high_nu:

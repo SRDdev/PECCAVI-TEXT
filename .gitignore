@@ -32,3 +32,7 @@ aiisc.log
 # OS
 .DS_Store
 Thumbs.db
+
+# Production runner artifacts
+runs/
+

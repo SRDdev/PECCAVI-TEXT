@@ -21,7 +21,7 @@ from peccavi.scriba import Scriba
 from peccavi.custos import Custos
 from peccavi.magister import Magister
 from peccavi.featurizer import PromptFeaturizer
-from peccavi.constants import THETA_MIN, THETA_MAX, Z_DETECTION_THRESHOLD
+from peccavi.constants import SECRET_KEY, THETA_MIN, THETA_MAX, Z_DETECTION_THRESHOLD
 from eval.quality import flesch_quality_score, perplexity, ORACLE_MODEL_NAME
 from sklearn.metrics import roc_auc_score, roc_curve
 from typing import Dict, List
@@ -39,7 +39,7 @@ def _set_seed(seed: int):
 
 
 def _norm_z(z: float) -> float:
-    """Normalise a z-score to [0,1] assuming z typically falls in [-10,10] —
+    """Normalise a z-score to [0,1] assuming z typically falls in [-10,10] â€”
     clamped since strongly-watermarked long texts can push z outside that range."""
     return min(max((z + 10) / 20, 0.0), 1.0)
 
@@ -84,12 +84,16 @@ def run_peccavi(
     attack_mix: bool = False,
     max_tokens: int = 100,
     save_details: bool = False,
+    batch_size: int = 10000,
+    allow_partial_batch: bool = False,
+    resume: bool = False,
+    secret_key: str = SECRET_KEY,
 ) -> Dict:
     _set_seed(seed)
 
     praeco = Praeco()
     scriba = Scriba(backbone, n_variants=n_paraphrases)
-    custos = Custos(backbone)
+    custos = Custos(backbone, secret_key=secret_key)
 
     train_attack_pool = None
     if attack_mix and rho_survival > 0.0:
@@ -103,46 +107,47 @@ def run_peccavi(
         ]
 
     if watermark_mode == "kgw":
-        generator = KGWAuctor(backbone, delta=kgw_delta, gamma=kgw_gamma)
+        generator = KGWAuctor(backbone, delta=kgw_delta, gamma=kgw_gamma, secret_key=secret_key)
         magister = None
     elif watermark_mode == "sir":
         generator = SIRAuctor(
             backbone, delta=sir_delta, embedding_model=sir_embedding_model,
             checkpoint_path=sir_checkpoint_path, proj_dim=sir_proj_dim,
-            chunk_length=sir_chunk_length, embed_device=sir_embed_device,
+            chunk_length=sir_chunk_length, embed_device=sir_embed_device, secret_key=secret_key,
         )
         magister = None
     elif watermark_mode == "dipmark":
         generator = DiPMarkAuctor(backbone, delta=dipmark_delta, gamma=dipmark_gamma,
-                                  window=dipmark_window)
+                                  window=dipmark_window, secret_key=secret_key)
         magister = None
     elif watermark_mode == "synthid":
         generator = SynthIDAuctor(backbone, theta=theta_init,
                                   tournament_k=synthid_tournament_k,
-                                  score_function=synthid_score_function)
+                                  score_function=synthid_score_function, secret_key=secret_key)
         magister = None
     elif watermark_mode == "peccavi_df":
         # Distortion-free PECCAVI: DiPmark's provably distribution-preserving reweight
         # (peccavi/auctor_dipmark.py) as the generator, with its strength parameter alpha
-        # made content-adaptive and REINFORCE-learned instead of fixed — Magister's `.theta`
+        # made content-adaptive and REINFORCE-learned instead of fixed â€” Magister's `.theta`
         # field holds alpha here (see Magister.update()'s docstring); the bounds passed as
         # theta_min/theta_max are alpha's bounds, not theta's.
-        generator = DiPMarkAuctor(backbone, gamma=df_alpha_init, window=df_window)
+        generator = DiPMarkAuctor(backbone, gamma=df_alpha_init, window=df_window, secret_key=secret_key)
         magister = Magister(
             backbone, theta_init=df_alpha_init, alpha=alpha, lam=lam, nu=nu,
             mu_ppl=mu_ppl, rho_survival=rho_survival,
             adaptive=adaptive_theta, theta_min=df_alpha_min, theta_max=df_alpha_max,
-            df_window=df_window, extra_attacks=train_attack_pool,
+            df_window=df_window, secret_key=secret_key, extra_attacks=train_attack_pool,
         )
     elif watermark_mode == "none":
         generator = None
         magister = None
     else:
-        generator = Auctor(backbone, theta=theta_init, tournament_k=tournament_k)
+        generator = Auctor(backbone, theta=theta_init, tournament_k=tournament_k, secret_key=secret_key)
         magister = Magister(
             backbone, theta_init=theta_init, alpha=alpha, lam=lam, nu=nu,
             mu_ppl=mu_ppl, rho_survival=rho_survival,
             adaptive=adaptive_theta, theta_min=theta_min, theta_max=theta_max,
+            secret_key=secret_key,
             extra_attacks=train_attack_pool,
         )
 
@@ -150,12 +155,53 @@ def run_peccavi(
 
     history = []
     detailed_records: List[Dict] = []
-    theta_by_prompt: List[Dict] = []   # tracks (entropy, theta_context) for paper Figure 2 — theta or alpha, depending on mode
+    theta_by_prompt: List[Dict] = []   # tracks (entropy, theta_context) for paper Figure 2 â€” theta or alpha, depending on mode
+    training_batch = []
+    start_generation = 1
 
-    for gen in range(1, generations + 1):
+    def save_training_checkpoint(completed_generation: int):
+        if not checkpoint_path or not magister or watermark_mode not in ("peccavi", "peccavi_df"):
+            return
+        os.makedirs(os.path.dirname(checkpoint_path) or ".", exist_ok=True)
+        state = {
+            "watermark_mode": watermark_mode,
+            "seed": seed,
+            "completed_generation": completed_generation,
+            "theta": round(magister.theta, 8),
+            "history": history,
+            "theta_by_prompt": theta_by_prompt,
+            "reward_history": magister.history,
+        }
+        if adaptive_theta:
+            state["w"] = magister.w.tolist()
+        tmp_path = checkpoint_path + ".tmp"
+        with open(tmp_path, "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, checkpoint_path)
+        logger.info(f"Training checkpoint saved at generation {completed_generation} -> {checkpoint_path}")
+
+    if resume and checkpoint_path and os.path.exists(checkpoint_path) and magister:
+        with open(checkpoint_path, encoding="utf-8") as handle:
+            state = json.load(handle)
+        if state.get("watermark_mode") == watermark_mode and state.get("seed", seed) == seed:
+            magister.theta = float(state.get("theta", magister.theta))
+            magister.history = list(state.get("reward_history", []))
+            if adaptive_theta and state.get("w") is not None:
+                magister.w = np.asarray(state["w"], dtype=np.float32)
+            history = list(state.get("history", []))
+            theta_by_prompt = list(state.get("theta_by_prompt", []))
+            start_generation = int(state.get("completed_generation", 0)) + 1
+            logger.info(f"Resuming training from generation {start_generation}")
+        else:
+            logger.warning("Ignoring incompatible training checkpoint")
+
+    for gen in range(start_generation, generations + 1):
         try:
             prompt = praeco.next_prompt()
-            green_flags = None  # only populated in peccavi_df mode, consumed by magister.update() below
+            green_flags = None  # only populated in peccavi_df mode
+            batch_updated = False
 
             if watermark_mode in ("peccavi", "peccavi_df"):
                 features = featurizer.extract(prompt) if featurizer else None
@@ -180,7 +226,7 @@ def run_peccavi(
             if _uses_generator_z:
                 # Custos's SHA256 g-score measures a different notion of "green" than
                 # these generators' own partitions (context-seeded permutation, tournament
-                # g-values, etc.) — use each generator's own z_score (same one driving
+                # g-values, etc.) â€” use each generator's own z_score (same one driving
                 # detection) so S_eff reflects what was actually optimised/embedded.
                 para_scores_norm = [_norm_z(generator.z_score(p)) for p in paraphrases]
                 s_eff = sum(para_scores_norm) / max(len(para_scores_norm), 1)
@@ -202,17 +248,31 @@ def run_peccavi(
             if magister and watermark_mode == "peccavi_df":
                 green_flags = per_token_green_flags(backbone, wm_text, generator.alpha,
                                                      generator.window, generator.secret_key)
-                new_theta = magister.update(wm_text, s_eff, reference_text=prompt, prompt_features=_feats,
-                                             green_flags=green_flags, current_param=generator.alpha)
-            elif magister:
-                new_theta = magister.update(wm_text, s_eff, reference_text=prompt, prompt_features=_feats)
+            if magister:
+                training_batch.append({
+                    "generated_text": wm_text,
+                    "effective_wm_score": s_eff,
+                    "reference_text": prompt,
+                    "prompt_features": _feats,
+                    "green_flags": green_flags,
+                    "current_param": generator.alpha if watermark_mode == "peccavi_df" else None,
+                })
+                if len(training_batch) >= batch_size:
+                    logger.info(
+                        f"Applying policy update after {gen} training examples "
+                        f"(batch_size={batch_size})"
+                    )
+                    magister.update_batch(training_batch)
+                    training_batch.clear()
+                    batch_updated = True
+                new_theta = magister.theta
             else:
                 new_theta = theta_init
         except Exception as _gen_exc:
             logger.warning(f"Gen {gen} failed and will be skipped: {_gen_exc}")
             continue
 
-        # Track (entropy, θ_context) for Figure 2: θ vs prompt entropy scatter plot
+        # Track (entropy, Î¸_context) for Figure 2: Î¸ vs prompt entropy scatter plot
         if featurizer is not None and _feats is not None:
             theta_by_prompt.append({
                 "entropy": round(float(_feats[0]), 4),
@@ -230,6 +290,8 @@ def run_peccavi(
             "readability": readability,
         }
         history.append(record)
+        if batch_updated:
+            save_training_checkpoint(gen)
 
         detailed_records.append({
             "phase": "training",
@@ -251,20 +313,21 @@ def run_peccavi(
 
         if verbose:
             logger.info(
-                f"Gen {gen:>3} | θ={new_theta:.4f} | "
+                f"Gen {gen:>3} | Î¸={new_theta:.4f} | "
                 f"S_orig={original_score:.4f} | S_eff={s_eff:.4f}"
             )
 
-    # Save theta/alpha checkpoint immediately after training — before any eval that could crash
-    if checkpoint_path and watermark_mode in ("peccavi", "peccavi_df") and magister is not None:
-        os.makedirs(os.path.dirname(checkpoint_path), exist_ok=True)
-        ckpt = {"theta": round(magister.theta, 6)}
-        if adaptive_theta:
-            ckpt["w"] = magister.w.tolist()
-        with open(checkpoint_path, "w") as _ckpt:
-            json.dump(ckpt, _ckpt)
-        logger.info(f"Checkpoint saved → {checkpoint_path} (value={magister.theta:.4f})")
-
+    # Production training requires a complete 10,000-example batch. A partial
+    # batch is only applied when explicitly enabled for exploratory runs.
+    if magister and training_batch and allow_partial_batch:
+        logger.info(
+            f"Applying explicitly enabled partial policy update "
+            f"(batch_size={len(training_batch)}, configured_batch_size={batch_size})"
+        )
+        magister.update_batch(training_batch)
+        training_batch.clear()
+    if magister and watermark_mode in ("peccavi", "peccavi_df"):
+        save_training_checkpoint(generations)
     # AUC-ROC and False Positive Rate
     logger.info("Computing AUC-ROC and false positive rate")
     eval_prompts = praeco.batch_prompts(n_eval_samples)
@@ -281,7 +344,7 @@ def run_peccavi(
         ]
     else:
         # For PECCAVI with adaptive theta/alpha, set context-specific value per eval prompt.
-        # DiPMarkAuctor (peccavi_df) has no `.theta` attribute — setting one would silently
+        # DiPMarkAuctor (peccavi_df) has no `.theta` attribute â€” setting one would silently
         # do nothing, since its generate()/z_score() read `.alpha`.
         wm_texts_eval = []
         for p in eval_prompts:
@@ -315,7 +378,7 @@ def run_peccavi(
             for bt, bz, wt, wz in zip(baseline_texts, baseline_z, wm_texts_eval, wm_z_eval)
         ]
 
-    # TPR @ 1% FPR — standard detection metric for watermarking papers
+    # TPR @ 1% FPR â€” standard detection metric for watermarking papers
     fpr_curve, tpr_curve, _ = roc_curve(labels, z_scores_all)
     tpr_at_1fpr = float(np.interp(0.01, fpr_curve, tpr_curve))
 
@@ -323,7 +386,7 @@ def run_peccavi(
     fp = sum(1 for z in baseline_z if z >= z_threshold)
     fpr = fp / len(baseline_texts)
 
-    # Perplexity ratio: PPL(watermarked) / PPL(baseline) — should be close to 1.0
+    # Perplexity ratio: PPL(watermarked) / PPL(baseline) â€” should be close to 1.0
     logger.info(f"Computing perplexity ratio (oracle: {ORACLE_MODEL_NAME})...")
     sample_size = min(50, n_eval_samples)
     ppl_baseline = [perplexity(t) for t in baseline_texts[:sample_size]]
@@ -337,9 +400,9 @@ def run_peccavi(
     else:
         avg_ppl_baseline = avg_ppl_wm = ppl_ratio = float("nan")
 
-    # Per-attack survival at multiple detection thresholds — enables survival-vs-threshold curve.
+    # Per-attack survival at multiple detection thresholds â€” enables survival-vs-threshold curve.
     # Saving raw z-scores lets us recompute at any threshold without re-running.
-    # "semantic" was removed entirely — it was an unconditional duplicate of lm_paraphrase.
+    # "semantic" was removed entirely â€” it was an unconditional duplicate of lm_paraphrase.
     logger.info("Computing per-attack survival rates...")
     THRESHOLDS = [1.5, 2.0, 2.5, 3.0, 3.5, 4.0]
     attack_names = ["lexical", "syntactic", "lm_paraphrase"]
@@ -425,8 +488,8 @@ def run_peccavi(
     avg_readability = round(sum(r["readability"] for r in history) / len(history), 2) if history else 0.0
     avg_retention = round(sum(r["retention_rate"] for r in history) / len(history), 4) if history else 0.0
 
-    # Mean θ per prompt-entropy quartile — primary evidence for content-adaptive claim.
-    # Spread = Q4_creative - Q1_factual; ≥ 1.0 confirms meaningful adaptation.
+    # Mean Î¸ per prompt-entropy quartile â€” primary evidence for content-adaptive claim.
+    # Spread = Q4_creative - Q1_factual; â‰¥ 1.0 confirms meaningful adaptation.
     theta_by_quartile: Dict = {}
     if theta_by_prompt:
         _ents = np.array([d["entropy"] for d in theta_by_prompt])
@@ -447,7 +510,7 @@ def run_peccavi(
             "spread":      _spread,
         }
         logger.info(
-            f"θ-by-quartile | Q1={theta_by_quartile['Q1_factual']:.3f} "
+            f"Î¸-by-quartile | Q1={theta_by_quartile['Q1_factual']:.3f} "
             f"Q4={theta_by_quartile['Q4_creative']:.3f} "
             f"spread={theta_by_quartile['spread']:.3f}"
         )

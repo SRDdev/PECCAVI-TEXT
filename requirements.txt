@@ -1,0 +1,21 @@
+﻿# Core runtime dependencies
+PyYAML>=6.0
+numpy>=1.24
+scikit-learn>=1.3
+textstat>=0.7
+nltk>=3.8
+
+# Model/runtime dependencies
+transformers>=4.40
+accelerate>=0.28
+
+# Optional quality/API/plotting dependencies
+bert-score>=0.3
+matplotlib>=3.7
+scipy>=1.10
+openai>=1.0
+anthropic>=0.25
+
+# Install a platform-appropriate PyTorch build separately:
+# https://pytorch.org/get-started/locally/
+

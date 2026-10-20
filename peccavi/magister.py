@@ -274,7 +274,7 @@ w is learbnt weight vector for prmpts and features is the feature vector extract
         null_rate = 1.0 - alpha_used
         return sum((1.0 if g else 0.0) - null_rate for g in green_flags)
 
-    def update(
+    def _update_one(
         self,
         generated_text: str,
         effective_wm_score: float,
@@ -282,7 +282,8 @@ w is learbnt weight vector for prmpts and features is the feature vector extract
         prompt_features: Optional[np.ndarray] = None,
         green_flags: Optional[List[bool]] = None,
         current_param: Optional[float] = None,
-    ) -> float:
+        apply_update: bool = True,
+    ):
         """
         One REINFORCE update step. Updates both the base θ and, when
         adaptive=True, the feature weight vector w.
@@ -352,11 +353,8 @@ w is learbnt weight vector for prmpts and features is the feature vector extract
 
         self.history.append(reward)
         if green_flags is not None:
-            # Distortion-free path (peccavi_df): the caller already computed, during
-            # generation-time inference, whether each token landed in the DiPmark
-            # alpha-reweight's boosted region — reused here instead of re-deriving it.
             if current_param is None:
-                raise ValueError("current_param (the alpha used to generate this text) is required when green_flags is provided")
+                raise ValueError("current_param is required when green_flags is provided")
             grad = self._policy_gradient_df(green_flags, current_param)
         else:
             if hasattr(self.backbone, "tokenizer"):
@@ -368,21 +366,86 @@ w is learbnt weight vector for prmpts and features is the feature vector extract
         baseline = float(np.mean(self.history[-20:])) if len(self.history) >= 5 else 0.5
         advantage = reward - baseline
 
-        # Update base θ (same as non-adaptive policy)
+        if not apply_update:
+            return {
+                "reward": float(reward),
+                "grad": float(grad),
+                "advantage": float(advantage),
+                "survival_score": float(survival_score),
+                "prompt_features": prompt_features,
+            }
+
         self.theta += self.alpha * grad * advantage
         self.theta = float(np.clip(self.theta, self.theta_min, self.theta_max))
 
-        # Update feature weights w (only when adaptive and features provided)
-        # ∇_w J ≈ grad * advantage * features  (REINFORCE for linear policy)
         if self.adaptive and prompt_features is not None:
             self.w += self.alpha * grad * advantage * prompt_features
-            # Clip w to prevent unbounded growth; ±3 allows θ to swing ±3 units
             self.w = np.clip(self.w, -3.0, 3.0)
-
         logger.debug(
             f"θ_base={self.theta:.4f} | reward={reward:.4f} | "
             f"advantage={advantage:.4f}"
             + (f" | survival={survival_score:.3f}" if self.rho_survival > 0 else "")
+            + (f" | w={self.w.tolist()}" if self.adaptive else "")
+        )
+        return self.theta
+    def update(self, generated_text: str, effective_wm_score: float,
+               reference_text: str = None, prompt_features: Optional[np.ndarray] = None,
+               green_flags: Optional[List[bool]] = None,
+               current_param: Optional[float] = None) -> float:
+        """Compatibility wrapper: update one sample as a batch of size one."""
+        return self.update_batch([{
+            "generated_text": generated_text,
+            "effective_wm_score": effective_wm_score,
+            "reference_text": reference_text,
+            "prompt_features": prompt_features,
+            "green_flags": green_flags,
+            "current_param": current_param,
+        }])
+
+    def update_batch(self, samples: list) -> float:
+        """Apply one averaged REINFORCE update after collecting a minibatch."""
+        if not samples:
+            return self.theta
+
+        pre_batch_history_len = len(self.history)
+        diagnostics = []
+        for sample in samples:
+            diagnostics.append(self._update_one(
+                generated_text=sample["generated_text"],
+                effective_wm_score=sample["effective_wm_score"],
+                reference_text=sample.get("reference_text"),
+                prompt_features=sample.get("prompt_features"),
+                green_flags=sample.get("green_flags"),
+                current_param=sample.get("current_param"),
+                apply_update=False,
+            ))
+
+        rewards = np.asarray([d["reward"] for d in diagnostics], dtype=np.float32)
+        batch_baseline = (
+            float(np.mean(self.history[max(0, pre_batch_history_len - 20):pre_batch_history_len]))
+            if pre_batch_history_len >= 5 else 0.5
+        )
+        advantages = rewards - batch_baseline
+        grads = np.asarray([d["grad"] for d in diagnostics], dtype=np.float32)
+        mean_grad_advantage = float(np.mean(grads * advantages))
+
+        self.theta += self.alpha * mean_grad_advantage
+        self.theta = float(np.clip(self.theta, self.theta_min, self.theta_max))
+
+        if self.adaptive:
+            feature_terms = [
+                d["grad"] * (d["reward"] - batch_baseline) * d["prompt_features"]
+                for d in diagnostics
+                if d.get("prompt_features") is not None
+            ]
+            if feature_terms:
+                self.w += self.alpha * np.mean(np.asarray(feature_terms), axis=0)
+                self.w = np.clip(self.w, -3.0, 3.0)
+
+        logger.debug(
+            f"Minibatch update | n={len(samples)} | theta_base={self.theta:.4f} | "
+            f"mean_reward={float(np.mean(rewards)):.4f} | "
+            f"mean_advantage={float(np.mean(advantages)):.4f}"
             + (f" | w={self.w.tolist()}" if self.adaptive else "")
         )
         return self.theta

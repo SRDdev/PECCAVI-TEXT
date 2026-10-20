@@ -1,4 +1,4 @@
-"""
+﻿"""
 main.py
 Master entry point for PECCAVI watermarking via a shared LLaMA backbone.
 
@@ -28,7 +28,7 @@ import torch
 
 try:
     # Windows consoles often default to a non-UTF-8 codepage (e.g. cp1252), which can't
-    # encode the θ/μ/ν/→ characters used throughout this codebase's log messages —
+    # encode the Î¸/Î¼/Î½/â†’ characters used throughout this codebase's log messages â€”
     # without this, logging.StreamHandler silently drops those lines (UnicodeEncodeError
     # inside logging's own error handling, which swallows it and moves on).
     sys.stdout.reconfigure(encoding="utf-8")
@@ -99,6 +99,14 @@ def init_backbone(cfg: dict):
 THETA_CHECKPOINT = "./results/theta_checkpoint.json"
 
 
+def run_checkpoint_dir(args):
+    """Return an isolated run directory when the production runner supplies one."""
+    run_dir = getattr(args, "run_dir", None)
+    if run_dir:
+        return os.path.abspath(run_dir)
+    return os.path.abspath("results")
+
+
 def _sanitize(d: dict) -> dict:
     """Recursively convert numpy scalars / NaN to JSON-safe Python primitives."""
     import math
@@ -135,7 +143,7 @@ def _load_theta() -> float:
     if os.path.exists(THETA_CHECKPOINT):
         with open(THETA_CHECKPOINT) as f:
             theta = json.load(f).get("theta", 2.0)
-        logger.info(f"Loaded θ={theta:.4f} from checkpoint")
+        logger.info(f"Loaded Î¸={theta:.4f} from checkpoint")
         return theta
     return 2.0
 
@@ -149,7 +157,7 @@ def mode_eval(backbone, cfg, args):
     use_baselines = getattr(args, "baselines", False)
     if use_baselines:
         # baseline_models lives at the top level of the consolidated file, not inside
-        # any single profile — load the whole file, not load_profile()'s sub-block.
+        # any single profile â€” load the whole file, not load_profile()'s sub-block.
         full_cfg = load_config_file(getattr(args, "config_file", None) or DEFAULT_CONFIG_FILE)
         results = run_benchmarks(baseline_config=full_cfg, output_path=output_path, verbose=True)
     else:
@@ -179,6 +187,7 @@ def mode_kgw(backbone, cfg, args):
         # training checkpoint here would leak an unrelated learned theta into KGW's
         # report and make it look like KGW "learned" something it didn't.
         theta_init=wm_cfg.get("theta_init", 2.0),
+        secret_key=wm_cfg.get("secret_key", "AIISC-SECRET"),
         watermark_mode="kgw",
         kgw_delta=wm_cfg.get("delta", 2.0),
         kgw_gamma=wm_cfg.get("gamma", 0.5),
@@ -214,10 +223,11 @@ def mode_sir(backbone, cfg, args):
         n_paraphrases=cfg.get("agents", {}).get("scriba_n_variants", 10),
         n_eval_samples=pl_cfg.get("n_eval_samples", 100),
         verbose=True,
-        # Fixed default, not _load_theta() — same reasoning as mode_kgw above; SIR also
+        # Fixed default, not _load_theta() â€” same reasoning as mode_kgw above; SIR also
         # has magister=None, so this only feeds the (otherwise-meaningless) theta_final
         # report field, and must not leak PECCAVI's trained checkpoint into it.
         theta_init=wm_cfg.get("theta_init", 2.0),
+        secret_key=wm_cfg.get("secret_key", "AIISC-SECRET"),
         watermark_mode="sir",
         sir_delta=wm_cfg.get("delta", 2.0),
         sir_embedding_model=wm_cfg.get(
@@ -262,6 +272,7 @@ def mode_dipmark(backbone, cfg, args):
         n_eval_samples=pl_cfg.get("n_eval_samples", 100),
         verbose=True,
         theta_init=wm_cfg.get("theta_init", 2.0),
+        secret_key=wm_cfg.get("secret_key", "AIISC-SECRET"),
         watermark_mode="dipmark",
         dipmark_delta=wm_cfg.get("delta", 2.0),
         dipmark_gamma=wm_cfg.get("gamma", 0.5),
@@ -300,6 +311,7 @@ def mode_synthid(backbone, cfg, args):
         n_eval_samples=pl_cfg.get("n_eval_samples", 100),
         verbose=True,
         theta_init=wm_cfg.get("theta_init", 2.0),
+        secret_key=wm_cfg.get("secret_key", "AIISC-SECRET"),
         watermark_mode="synthid",
         synthid_tournament_k=wm_cfg.get("tournament_k", 16),
         synthid_score_function=wm_cfg.get("score_function", "bayesian"),
@@ -328,9 +340,11 @@ def mode_train(backbone, cfg, args):
     pl_cfg = cfg.get("policy_learning", {})
     seed = getattr(args, "seed", 42)
     wm_mode = wm_cfg.get("watermark_mode", "peccavi")
-    # peccavi_df learns alpha, not theta — checkpointing it to the same file as the
+    # peccavi_df learns alpha, not theta â€” checkpointing it to the same file as the
     # theta-based "peccavi" mode would silently overwrite one with the other's value.
-    checkpoint_path = "./results/alpha_checkpoint.json" if wm_mode == "peccavi_df" else THETA_CHECKPOINT
+    run_dir = run_checkpoint_dir(args)
+    checkpoint_path = os.path.join(run_dir, "checkpoints", "alpha_checkpoint.json" if wm_mode == "peccavi_df" else "theta_checkpoint.json")
+    os.makedirs(os.path.dirname(checkpoint_path), exist_ok=True)
 
     logger.info("Training PECCAVI watermarking policy...")
     summary = run_peccavi(
@@ -340,6 +354,7 @@ def mode_train(backbone, cfg, args):
         n_eval_samples=pl_cfg.get("n_eval_samples", 100),
         verbose=True,
         theta_init=wm_cfg.get("theta_init", 2.0),
+        secret_key=wm_cfg.get("secret_key", "AIISC-SECRET"),
         tournament_k=wm_cfg.get("tournament_k", 16),
         watermark_mode=wm_mode,
         df_alpha_init=wm_cfg.get("alpha_init", 0.3),
@@ -359,9 +374,12 @@ def mode_train(backbone, cfg, args):
         n_attack_samples=pl_cfg.get("n_attack_samples", 100),
         attack_mix=pl_cfg.get("attack_mix", False),
         max_tokens=pl_cfg.get("max_tokens", 100),
+        batch_size=pl_cfg.get("batch_size", 10000),
+        allow_partial_batch=pl_cfg.get("allow_partial_batch", False),
+        resume=getattr(args, "resume", False),
     )
     # run_peccavi() already writes checkpoint_path itself (before eval, so a crash during
-    # eval doesn't lose the learned theta/alpha) — no need to duplicate that write here.
+    # eval doesn't lose the learned theta/alpha) â€” no need to duplicate that write here.
 
     # Save results JSON (needed by compare.py and run_ablations.py)
     output_path = getattr(args, "output", None) or f"./results/{wm_mode}_train.json"
@@ -375,18 +393,18 @@ def mode_train(backbone, cfg, args):
     w_log = f" | w={[round(x, 3) for x in w_final]}" if w_final else ""
     logger.info(
         f"PECCAVI training done. "
-        f"θ_base={theta_final}{w_log} | "
+        f"Î¸_base={theta_final}{w_log} | "
         f"S_eff={summary['effective_score_final']:.4f} | "
         f"Improvement={summary['effective_score_improvement_pct']:.1f}% | "
-        f"checkpoint saved → {checkpoint_path} | results → {output_path}"
+        f"checkpoint saved â†’ {checkpoint_path} | results â†’ {output_path}"
     )
 
 
 def mode_infer(backbone, args):
     prompt = args.prompt
-    print("\n" + "═" * 60)
+    print("\n" + "â•" * 60)
     print(f"  PROMPT: {prompt}")
-    print("═" * 60)
+    print("â•" * 60)
 
     std_out = backbone.generate(prompt, max_new_tokens=200)
     print("\n  [Backbone Response]")
@@ -435,6 +453,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help=f"Path to the consolidated experiments YAML (default: {DEFAULT_CONFIG_FILE})")
     p.add_argument("--seed", type=int, default=42,
                    help="Random seed for reproducibility")
+    p.add_argument("--run-dir", type=str, default=None,
+                   help="Run-scoped artifact directory used by the resumable runner")
+    p.add_argument("--resume", action="store_true",
+                   help="Resume training from the run-scoped checkpoint")
     p.add_argument("--save-details", action="store_true",
                    help="Include raw eval/attack sample texts and z-scores in the output "
                         "JSON (normally stripped) -- for diagnosing a specific baseline's "
@@ -452,7 +474,7 @@ def main():
     set_seed(args.seed)
 
     config_file = args.config_file or DEFAULT_CONFIG_FILE
-    # "infer" isn't in MODE_DEFAULT_PROFILE, so it falls back to "peccavi" here too —
+    # "infer" isn't in MODE_DEFAULT_PROFILE, so it falls back to "peccavi" here too â€”
     # it just needs a plain backbone, same as every other mode.
     profile_name = args.profile or MODE_DEFAULT_PROFILE.get(args.mode, "peccavi")
     cfg = load_profile(config_file, profile_name)
