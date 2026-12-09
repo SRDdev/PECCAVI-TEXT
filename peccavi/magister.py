@@ -51,6 +51,9 @@ def text_quality_score(text: str, backbone=None, reference_text: str = None) -> 
             except ImportError:
                 logger.warning("bert-score not installed — quality reward uses perplexity only")
                 text_quality_score._scorer = None
+            except Exception as e:
+                logger.warning(f"Failed to initialize BERTScorer ({e}) — quality reward uses perplexity only")
+                text_quality_score._scorer = None
         if text_quality_score._scorer is None:
             return ppl_score
         try:

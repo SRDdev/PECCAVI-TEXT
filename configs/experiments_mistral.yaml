@@ -56,6 +56,8 @@ profiles:
       lambda_wm: 0.6
       nu_quality: 0.4
       generations: 50
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 200
     success_criteria: *success_default
 
@@ -97,6 +99,8 @@ profiles:
       lambda_wm: 1.0
       nu_quality: 0.0
       generations: 50
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 500
 
   ablation_no_watermark:

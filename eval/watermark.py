@@ -153,6 +153,12 @@ def run_peccavi(
 
     featurizer = PromptFeaturizer(backbone) if (adaptive_theta and watermark_mode in ("peccavi", "peccavi_df")) else None
 
+    if magister and alpha > 0 and generations > 0 and generations < batch_size and not allow_partial_batch:
+        logger.warning(
+            f"generations ({generations}) < batch_size ({batch_size}) with allow_partial_batch=False: "
+            "no policy update will be applied during this run!"
+        )
+
     history = []
     detailed_records: List[Dict] = []
     theta_by_prompt: List[Dict] = []   # tracks (entropy, theta_context) for paper Figure 2 â€” theta or alpha, depending on mode

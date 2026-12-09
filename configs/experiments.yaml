@@ -105,6 +105,8 @@ profiles:
       lambda_wm: 0.4
       nu_quality: 0.6
       generations: 50
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 200
 
   eval_only_peccavi:
@@ -138,6 +140,8 @@ profiles:
       nu_quality: 0.4
       mu_ppl: 0.1
       generations: 10
+      batch_size: 5
+      allow_partial_batch: true
       n_eval_samples: 30
 
   test_quick:
@@ -157,6 +161,8 @@ profiles:
       mu_ppl: 0.0
       rho_survival: 0.2      # keep enabled so the MarianMT path is tested
       generations: 2
+      batch_size: 2
+      allow_partial_batch: true
       n_eval_samples: 10
 
   test_quick_tiny:
@@ -179,6 +185,8 @@ profiles:
       mu_ppl: 0.0
       rho_survival: 0.0
       generations: 2
+      batch_size: 2
+      allow_partial_batch: true
       n_eval_samples: 10
 
   # PECCAVI-DF (distortion-free)
@@ -207,6 +215,8 @@ profiles:
       mu_ppl: 0.0
       rho_survival: 0.2
       generations: 150
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 500
     success_criteria:
       <<: *success_default
@@ -233,6 +243,8 @@ profiles:
       mu_ppl: 0.0
       rho_survival: 0.0     # off for the smoke test — turn on once the basic path is confirmed working
       generations: 10
+      batch_size: 5
+      allow_partial_batch: true
       n_eval_samples: 30
 
   # Ablations
@@ -268,6 +280,8 @@ profiles:
       lambda_wm: 1.0
       nu_quality: 0.0
       generations: 50
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 500
     success_criteria: *success_default
 
@@ -481,6 +495,8 @@ profiles:
       attack_mix: true
       n_attack_samples: 100
       generations: 40
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 100
 
   peccavi_mix_lowlr80:
@@ -501,6 +517,8 @@ profiles:
       attack_mix: true
       n_attack_samples: 100
       generations: 80
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 150
 
 
@@ -519,6 +537,8 @@ profiles:
       nu_quality: 0.4
       mu_ppl: 0.1
       generations: 40
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 100
 
   step80:
@@ -535,6 +555,8 @@ profiles:
       nu_quality: 0.4
       mu_ppl: 0.1
       generations: 80
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 150
 
   peccavi_120:
@@ -551,6 +573,8 @@ profiles:
       nu_quality: 0.4
       mu_ppl: 0.1
       generations: 120
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 400
 
   peccavi_rs40:
@@ -568,6 +592,8 @@ profiles:
       mu_ppl: 0.1
       rho_survival: 0.2
       generations: 40
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 100
 
   peccavi_rs80:
@@ -585,6 +611,8 @@ profiles:
       mu_ppl: 0.1
       rho_survival: 0.2
       generations: 80
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 150
 
   kgw_matched:
@@ -619,6 +647,8 @@ profiles:
       attack_mix: true
       n_attack_samples: 100
       generations: 40
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 100
 
   peccavi_rs40_long:
@@ -643,6 +673,8 @@ profiles:
       n_attack_samples: 100
       max_tokens: 250
       generations: 40
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 100
 
   kgw_matched_long:
@@ -758,6 +790,8 @@ profiles:
       n_attack_samples: 100
       max_tokens: 250
       generations: 40
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 100
 
   peccavi_rs40_tk_full:
@@ -781,4 +815,6 @@ profiles:
       n_attack_samples: 100
       max_tokens: 250
       generations: 40
+      batch_size: 10
+      allow_partial_batch: true
       n_eval_samples: 100

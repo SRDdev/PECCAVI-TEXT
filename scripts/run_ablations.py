@@ -85,10 +85,13 @@ SEEDS = [42, 123, 7]
 
 def run_experiment(exp: dict, seed: int = None):
     s = seed if seed is not None else exp["seed"]
+    out = exp["output"]
+    if seed is not None:
+        out = out.replace(".json", f"_s{s}.json")
     cmd = [
         sys.executable, "main.py",
         "--mode", exp["mode"],
-        "--output", exp["output"],
+        "--output", out,
         "--config-file", CONFIG_FILE,
         "--profile", exp["profile"],
         "--seed", str(s),
@@ -96,34 +99,44 @@ def run_experiment(exp: dict, seed: int = None):
     print(f"\n{'='*60}")
     print(f"  Running: {exp['name']} (seed={s})")
     print(f"  Config:  {CONFIG_FILE} [profile={exp['profile']}]")
-    print(f"  Output:  {exp['output']}")
+    print(f"  Output:  {out}")
     print(f"{'='*60}")
     result = subprocess.run(cmd, check=False)
     if result.returncode != 0:
         print(f"  WARNING: {exp['name']} exited with code {result.returncode}")
+    return out
 
 
 def main():
     os.makedirs("results", exist_ok=True)
     multi_seed = os.getenv("MULTI_SEED", "0") == "1"
+    single_seed = os.getenv("SEED")
 
-    if multi_seed:
+    generated_files = []
+    if single_seed is not None:
+        s = int(single_seed)
+        print(f"Running all experiments with seed={s}...")
+        for exp in EXPERIMENTS:
+            generated_files.append(run_experiment(exp, seed=s))
+    elif multi_seed:
         print("Running all experiments with 3 seeds...")
         for exp in EXPERIMENTS:
-            for i, seed in enumerate(SEEDS):
-                out = exp["output"].replace(".json", f"_seed{seed}.json")
-                run_experiment({**exp, "output": out}, seed=seed)
+            for seed in SEEDS:
+                generated_files.append(run_experiment(exp, seed=seed))
     else:
         print("Running all experiments with seed=42...")
         for exp in EXPERIMENTS:
-            run_experiment(exp)
+            generated_files.append(run_experiment(exp))
 
-    # Auto-generate comparison table
-    result_files = [exp["output"] for exp in EXPERIMENTS if os.path.exists(exp["output"])]
+    # Auto-generate comparison table and confidence intervals
+    result_files = [f for f in generated_files if os.path.exists(f)]
     if result_files:
         print(f"\n{'='*60}")
         print("  Generating comparison table...")
         subprocess.run([sys.executable, "eval/compare.py"] + result_files)
+        if multi_seed:
+            print("  Generating multi-seed confidence intervals...")
+            subprocess.run([sys.executable, "eval/confidence_intervals.py"] + result_files)
 
     # Generate Pareto curve data and figure (Option 3: unified framework)
     print(f"\n{'='*60}")
